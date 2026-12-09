@@ -308,6 +308,7 @@ textarea{width:100%;font-family:Consolas,monospace;font-size:12px;border:1px sol
     <div class="bar">
       <button class="btn pri" id="xlCopy">Copy for Excel (formatted)</button>
       <button class="btn" id="tsvCopy">Copy values only</button>
+      <button class="btn pri" id="xlsxDl">⬇ Download Excel (.xlsx)</button>
       <label class="hint"><input type="checkbox" id="incDS" checked> Include Date &amp; Shift columns</label>
     </div>
     <div id="xl"></div>
@@ -917,6 +918,45 @@ $('#schMake').onclick=()=>{const bad=PL.filter(p=>{const c=calc(p);return c.used
   if(!m){msg('Nothing scheduled yet');return}$('#schTxt').value=m;$('#schMsg').textContent=bad.length?'Note: ratio not 100 in '+bad.join(', '):'Code ready — copy or share it';};
 $('#schCopy').onclick=async()=>{if(!$('#schTxt').value)$('#schMake').onclick();const t=$('#schTxt').value;if(!t)return;try{await navigator.clipboard.writeText(t);msg('Schedule code copied')}catch(e){$('#schTxt').select();msg(document.execCommand('copy')?'Schedule code copied':'Press Ctrl+C to copy')}};
 $('#schShare').onclick=async()=>{if(!$('#schTxt').value)$('#schMake').onclick();const t=$('#schTxt').value;if(!t)return;try{if(navigator.share)await navigator.share({text:t});else{await navigator.clipboard.writeText(t);msg('Sharing not available — copied instead')}}catch(e){if(e&&e.name!=='AbortError')msg('Could not share — use Copy')}};
+
+/* ================= Excel file (.xlsx) download ================= */
+let XLP=null;
+function loadExcelJS(){if(window.ExcelJS)return Promise.resolve();if(XLP)return XLP;
+  const srcs=['exceljs.min.js','https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js','https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js','https://unpkg.com/exceljs@4.4.0/dist/exceljs.min.js'];
+  XLP=new Promise((res,rej)=>{let i=0;const next=()=>{if(window.ExcelJS)return res();if(i>=srcs.length){XLP=null;return rej(new Error('Excel library could not load (needs internet the first time)'))}
+    const sc=document.createElement('script');sc.src=srcs[i++];sc.onload=()=>window.ExcelJS?res():next();sc.onerror=()=>{sc.remove();next()};document.head.appendChild(sc)};next()});return XLP}
+const argb=c=>{c=(c||'').replace('#','');if(c.length===3)c=c.split('').map(x=>x+x).join('');return 'FF'+c.toUpperCase()};
+async function buildXlsx(){await loadExcelJS();const ds=$('#incDS').checked,{L,R}=model(),n=L.length;
+  const wb=new ExcelJS.Workbook();wb.creator='NRD Schedule Planner';wb.created=new Date();
+  const name=`${S.date||''} Shift ${S.shift||''}`.trim();
+  const ws=wb.addWorksheet((S.date?S.date.split('-').reverse().join('-'):'Schedule')+' '+(S.shift||''),{views:[{showGridLines:false}],
+    pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:1,margins:{left:.3,right:.3,top:.4,bottom:.4,header:.2,footer:.2}}});
+  const off=ds?2:0,lc=WL.length,gap=off+lc+1;
+  const widths=[...(ds?[WD,WS+4]:[]),...WL,GAP,...WR];ws.columns=widths.map(w=>({width:Math.max(2.5,w/7.2)}));
+  const thin={style:'thin',color:{argb:'FF000000'}},B={top:thin,left:thin,bottom:thin,right:thin};
+  const put=(r,c0,cell)=>{const xc=ws.getCell(r,c0);
+    if(cell.t!==''&&cell.d&&!isNaN(+cell.t)){xc.value=+cell.t;xc.numFmt=cell.d===3?'0.000':'0.00'}
+    else if(cell.t!==''&&/^\d+(\.\d+)?$/.test(cell.t)&&!cell.w){xc.value=+cell.t}else xc.value=cell.t||null;
+    if(cell.s>1)ws.mergeCells(r,c0,r,c0+cell.s-1);
+    if(cell.nb)return;
+    for(let k=0;k<cell.s;k++){const z=ws.getCell(r,c0+k);z.border=B;if(cell.bg)z.fill={type:'pattern',pattern:'solid',fgColor:{argb:argb(cell.bg)}}}
+    xc.font={name:'Arial',size:9,bold:!!cell.b,color:{argb:cell.c?argb(cell.c):'FF000000'}};
+    xc.alignment={horizontal:'center',vertical:'middle',wrapText:!!cell.w}};
+  for(let i=0;i<n;i++){const r=i+1;let c=off+1;L[i].forEach(cell=>{put(r,c,cell);c+=cell.s});c=gap+1;R[i].forEach(cell=>{put(r,c,cell);c+=cell.s});
+    const remark=[...L[i],...R[i]].some(x=>x.w&&x.t&&x.t.length>45);ws.getRow(r).height=remark?28:15.5}
+  if(ds){const d=ws.getCell(1,1),sh=ws.getCell(1,2);d.value=S.date||'';sh.value=S.shift?'Shift '+S.shift:'';ws.mergeCells(1,1,n,1);ws.mergeCells(1,2,n,2);
+    [d,sh].forEach((x,j)=>{x.font={name:'Arial',size:j?12:10,bold:true};x.alignment={horizontal:'center',vertical:'middle',textRotation:90}});
+    for(let r=1;r<=n;r++)for(let c=1;c<=2;c++)ws.getCell(r,c).border=B}
+  ws.pageSetup.printArea=`A1:${ws.getColumn(widths.length).letter}${n}`;
+  return{buf:await wb.xlsx.writeBuffer(),fname:`Feed_Schedule_${S.date||''}_${S.shift||''}.xlsx`}}
+$('#xlsxDl').onclick=async()=>{const b=$('#xlsxDl'),t=b.textContent;b.disabled=true;b.textContent='Preparing…';
+  try{const {buf,fname}=await buildXlsx();const blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const bad=PL.filter(p=>{const c=calc(p);return c.used&&!ratioOK(c)}).map(p=>p.sh);
+    const f=new File([blob],fname,{type:blob.type});
+    if(navigator.canShare&&navigator.canShare({files:[f]})&&matchMedia('(hover:none)').matches&&confirm('Share the Excel file (OK) or download it (Cancel)?')){try{await navigator.share({files:[f],title:fname});}catch(e){}}
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fname;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
+    msg('Excel file ready: '+fname+(bad.length?' — note: ratio not 100 in '+bad.join(', '):''))}
+  catch(e){msg('Could not make the Excel file: '+e.message)}finally{b.disabled=false;b.textContent=t}};
 
 /* ================= history ================= */
 function renderHist(){const h=H();$('#histT tbody').innerHTML=h.map((x,i)=>`<tr><td>${esc(x.s.date)}</td><td><b>${esc(x.s.shift)}</b></td><td>${esc(x.s.inc)}</td><td class="hint">${esc(x.at)}</td>
